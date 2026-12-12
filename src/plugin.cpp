@@ -227,7 +227,9 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse) {
     // whose whole job is to say how the plugin is wired.
     //
     // Anything added later that does need it must call AllocTrampoline before the
-    // hook is written; running out is a silent failure to detour.
+    // hook is written; running out is a silent failure to detour. Portrait is
+    // the one such user today: it reserves its own 64 bytes when it redirects
+    // the call of the post-processed source at data load (D-P5-F).
 
     // Native function registration. SKSE calls the dispatcher once the
     // Papyrus VM is ready - that happens later during load, not right now.

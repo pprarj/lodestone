@@ -11,8 +11,8 @@
 // page text as a raw BSString the record cannot hold. Its implementation is in git
 // history. Production hooks that function directly.
 //
-// EXCEPTION SAFETY: a C++ exception escaping the hook into the engine is undefined
-// behavior. The thunk wraps its body and always calls the original exactly once.
+// Text lookup, conversion and debug logging are guarded. Native forwarding stays
+// outside that handler so an exception from the original cannot cause a retry.
 //
 // Phase L1 - Stage C.2
 
@@ -20,7 +20,10 @@
 
 #include <safetyhook.hpp>
 
+#include <cstddef>
+#include <limits>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -72,7 +75,7 @@ namespace Lodestone::Core::BookFramework
 		SafetyHookInline g_openBookHook{};
 
 		// -------------------------------------------------------------------
-		// Hook: the game's book-open function (behind BookMenu::OpenBookMenu)
+		// Hook: the game's book-open function (behind BookMenu::OpenMenu_Impl)
 		//
 		// The page text arrives as the first argument, a raw BSString. If the book
 		// has stored text, we hand the original the stored string instead; otherwise
@@ -80,9 +83,10 @@ namespace Lodestone::Core::BookFramework
 		// once on every path, so a book with no stored text - or any failure here -
 		// opens exactly as vanilla would.
 		//
-		// The signature mirrors BookMenu::OpenBookMenu (RE/B/BookMenu.h). BSString
-		// caps at 64 KB (its size field is 16-bit); that is the engine's own limit
-		// on book text, not one this module adds.
+		// The first eight arguments mirror BookMenu::OpenMenu_Impl. BSString caps at
+		// 64 KB (its size field is 16-bit); that is the engine's own limit on book
+		// text, not one this module adds. Reserve the terminator so BSString's 16-bit
+		// length increment cannot wrap.
 		//
 		// VALIDATED IN GAME. Two things were unproven here, not one: the address
 		// did not come from the shipped headers, and with eight arguments the
@@ -101,30 +105,60 @@ namespace Lodestone::Core::BookFramework
 		// null for both books opened from the inventory and populated for the one
 		// opened from a world reference - so an argument in the middle of the list
 		// behaves the way the header says it should. That is the whole signature
-		// being confirmed, not just its first slot.
+		// being confirmed, not just its first slot. That pass ran on SE/AE.
+		//
+		// VR: THE NINTH ARGUMENT. On VR the same function takes a ninth argument,
+		// which the thunk receives as SceneArgs and forwards unchanged. This module
+		// never reads or dereferences it, and nothing in the hook may.
+		//
+		// Settled by disassembly of SkyrimVR.exe 1.4.15 (the native at the VR
+		// address of ID 50122): all three of its callers write the ninth stack
+		// slot before the call, and the function loads it, takes a reference on
+		// it, keeps it in a global until the next book opens (releasing the
+		// previous one there), and when it is not null uses its world transform in
+		// place of the position, rotation and scale arguments. The same function in
+		// SE 1.6.1170 (ID 51053) is never passed a ninth slot by its callers and
+		// never reads one. So on VR an eight-argument hook leaves the engine to
+		// reference-count and later release whatever is left in that stack slot.
+		//
+		// Seen in play on SkyrimVR 1.4.15, with stored text on two vanilla books:
+		// with the eight-argument hook no book opened from the inventory, one
+		// opened once from the world, and after that none opened again, while the
+		// page-turn prompt stayed on screen; with the ninth argument forwarded,
+		// both books opened with their stored text from the inventory and from the
+		// world. On SE 1.6.1170 this code was played again and books open with
+		// stored and vanilla text as before.
 		// -------------------------------------------------------------------
 		struct OpenBookMenuHook
 		{
+			static constexpr std::size_t kMaxTextLength = (std::numeric_limits<RE::BSString::size_type>::max)() - 1;
+
+			template <class... SceneArgs>
 			static void thunk(const RE::BSString& a_description, const RE::ExtraDataList* a_extraList,
 				RE::TESObjectREFR* a_ref, RE::TESObjectBOOK* a_book, const RE::NiPoint3& a_pos,
-				const RE::NiMatrix3& a_rot, float a_scale, bool a_useDefaultPos)
+				const RE::NiMatrix3& a_rot, float a_scale, bool a_useDefaultPos, SceneArgs... a_sceneArgs)
 			{
 				const RE::BSString* desc = &a_description;
-				RE::BSString        replacement;
+				std::optional<RE::BSString> replacement;
 
 				try {
 					if (a_book) {
 						std::string text;
 						if (LookupText(a_book->GetFormID(), text)) {
-							replacement = RE::BSString{ std::string_view{ text } };
-							desc = &replacement;
+							if (text.size() > kMaxTextLength) {
+								spdlog::warn("BookFramework: stored text for 0x{:08X} exceeds {} bytes; using vanilla text.",
+									a_book->GetFormID(), kMaxTextLength);
+							} else {
+								// Construct in place: BSString move assignment does not release its old buffer.
+								desc = &replacement.emplace(std::string_view{ text });
 
-							if (ShouldLogOpens()) {
-								const char* name = a_book->GetName();
-								spdlog::debug("BookFramework: serving stored text for '{}' (0x{:08X}), {} chars.",
-									(name && *name) ? name : "<unnamed>",
-									a_book->GetFormID(),
-									text.size());
+								if (ShouldLogOpens()) {
+									const char* name = a_book->GetName();
+									spdlog::debug("BookFramework: serving stored text for '{}' (0x{:08X}), {} chars.",
+										(name && *name) ? name : "<unnamed>",
+										a_book->GetFormID(),
+										text.size());
+								}
 							}
 						}
 					}
@@ -134,8 +168,8 @@ namespace Lodestone::Core::BookFramework
 				}
 
 				g_openBookHook.call<void, const RE::BSString&, const RE::ExtraDataList*, RE::TESObjectREFR*,
-					RE::TESObjectBOOK*, const RE::NiPoint3&, const RE::NiMatrix3&, float, bool>(
-					*desc, a_extraList, a_ref, a_book, a_pos, a_rot, a_scale, a_useDefaultPos);
+					RE::TESObjectBOOK*, const RE::NiPoint3&, const RE::NiMatrix3&, float, bool, SceneArgs...>(
+					*desc, a_extraList, a_ref, a_book, a_pos, a_rot, a_scale, a_useDefaultPos, a_sceneArgs...);
 			}
 		};
 
@@ -226,9 +260,9 @@ namespace Lodestone::Core::BookFramework
 	void Install()
 	{
 		try {
-			// The game function behind BookMenu::OpenBookMenu. The ID is not in the
-			// shipped 3.5.3 headers; it is taken from the CommonLibSSE-NG source and
-			// is pending in-game confirmation (see BookFramework.h).
+			// The native function behind BookMenu::OpenMenu_Impl. The ID is not in the
+			// shipped headers; it is taken from the CommonLibSSE-NG source and was
+			// confirmed in game (see the hook comment above).
 			REL::Relocation<std::uintptr_t> target{ REL::RelocationID(50122, 51053) };
 
 			// The guard that used to stand here is gone, along with the branch hook
@@ -242,11 +276,14 @@ namespace Lodestone::Core::BookFramework
 			// SafetyHook relocates the displaced prologue and suspends other
 			// threads while patching.
 			//
-			// The address is still UNPROVEN - it came from an outside source, not
-			// from the shipped headers - which is why the thunk only logs for now.
+			// Select the exact native signature before installing the inline hook:
+			// nine arguments on VR, eight on SE/AE.
+			auto* thunk = REL::Module::IsVR() ?
+				reinterpret_cast<void*>(&OpenBookMenuHook::thunk<RE::NiAVObject*>) :
+				reinterpret_cast<void*>(&OpenBookMenuHook::thunk<>);
 			g_openBookHook = safetyhook::create_inline(
 				reinterpret_cast<void*>(target.address()),
-				reinterpret_cast<void*>(&OpenBookMenuHook::thunk));
+				thunk);
 
 			if (!g_openBookHook) {
 				spdlog::error("BookFramework: SafetyHook refused to hook the book-open target - "

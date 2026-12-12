@@ -87,6 +87,21 @@
 // mapped with x / (1 + x) and a 1/2.2 gamma. 8 bit and 10 bit targets are
 // copied as they are.
 //
+// THE SOURCE (D-P5-F). kMAIN is the scene before the post-processing. The
+// frame the player sees, post-processed and still without the interface, is
+// the resource of renderTargets[kFRAMEBUFFER].RTV right after the call at
+// RelocationID(79947, 82084) + 0x17A, where the engine starts drawing the
+// interface. On 1.6.1170 that call is redirected at data load when it still
+// holds a five byte call into the game's code: the original runs first, and
+// in an armed frame only, the whole framebuffer is copied on the GPU (another
+// module that already took the call keeps it, and every capture stays on
+// kMAIN). At the copy the same box is copied from it, and the worker uses it
+// when the box is not empty (at most kEmptyShare of its pixels with a channel
+// over kEmptyLevel: with the HDR of Community Shaders on it was measured all
+// zero). Any of the three failing, the capture is today's kMAIN portrait and
+// the result line says why: source=fb-rtv, or source=main
+// reason=site-taken|size|format|empty|copy.
+//
 // THE CUTOUT (CapturePlayerPortraitCutout). The same sequence, with four
 // differences:
 //
@@ -206,6 +221,14 @@ namespace Lodestone::Core::Portrait
 		constexpr std::uint16_t kHairSlots[] = { 31, 41 };  // hair, long hair (biped slot numbers)
 		constexpr float         kFadeOpaque = 0.99f;  // a fade under this at the copy fails the capture
 
+		// The post-processed source (D-P5-F). A box counts as empty when no more
+		// than kEmptyShare of its pixels have a channel over kEmptyLevel (8 bit).
+		// Measured on the boxes of the lp5e probe: 0 with the HDR of Community
+		// Shaders on, 0.39 and more in a dark hall, 0.99 outside.
+		constexpr std::uint8_t  kEmptyLevel = 2;
+		constexpr double        kEmptyShare = 0.01;
+		constexpr std::uintptr_t kSiteOffset = 0x17A;  // the call in RelocationID(79947, 82084), 1.6.1170
+
 		struct Job
 		{
 			// the cutout
@@ -290,6 +313,19 @@ namespace Lodestone::Core::Portrait
 			std::int32_t  hairReapplied = 0;
 			std::string   light;
 			std::int32_t  litFrames = 0;
+			// the source (D-P5-F)
+			std::string   source = "none";   // what the PNG was made from: "fb-rtv", "main"; "none" before the copy
+			std::string   reason;            // why "main": site-taken, size, format, empty, copy
+			std::string   fbText;            // the framebuffer as the site saw it, or why it was not read
+			bool          fbWanted = false;  // the framebuffer box was copied with the kMAIN box
+			std::uint32_t fbFormat = 0;
+			std::uint32_t fbRowBytes = 0;
+			std::uint32_t fbRows = 0;        // rows read back so far
+			std::vector<std::uint8_t> fbRaw;
+			double        lit = -1.0;        // percent of the box with a channel over kEmptyLevel; -1 = not read
+			std::int32_t  siteHits = 0;      // calls of the site in the copy frame, on the swap thread
+			std::int32_t  siteForeign = 0;   // and on another thread
+			double        siteMaxMs = 0.0;   // the longest time spent after the original call, armed frames
 			// outcome
 			bool        ok = false;
 			std::string why;
@@ -2036,11 +2072,19 @@ namespace Lodestone::Core::Portrait
 			return std::format("frames=[{}] smoothcam=[{}]", a_job.frames, a_job.smooth);
 		}
 
+		// The source part of the result lines (D-P5-F).
+		std::string SourceText(const Job& a_job)
+		{
+			return std::format("source={}{} lit={} fb=[{}] siteHits={} siteForeign={} siteMaxMs={:.3f}", a_job.source,
+				a_job.source == "main" ? " reason=" + a_job.reason : std::string(), a_job.lit < 0.0 ? std::string("-") : std::format("{:.2f}%", a_job.lit),
+				a_job.fbText, a_job.siteHits, a_job.siteForeign, a_job.siteMaxMs);
+		}
+
 		void LogRefusal(const Job& a_job)
 		{
-			spdlog::warn("Portrait: #{} FAILED code={} {} folder={} size={} totalMs={:.2f} armFrames={} poseFrames={} mapTries={} mapMs={:.3f} hookMaxMs={:.3f} helmet=[{}] {} {}{} why=\"{}\" - the script gets \"\".",
+			spdlog::warn("Portrait: #{} FAILED code={} {} folder={} size={} totalMs={:.2f} armFrames={} poseFrames={} mapTries={} mapMs={:.3f} hookMaxMs={:.3f} helmet=[{}] {} {}{} {} why=\"{}\" - the script gets \"\".",
 				a_job.seq, a_job.code, a_job.cutout ? "cutout" : "plain", a_job.folder, a_job.size, MsSince(a_job.t0), a_job.armFrames, a_job.poseFrames, a_job.mapTries,
-				a_job.mapMs, a_job.hookMaxMs, a_job.helmet, CameraText(a_job), HeadText(a_job), CutText(a_job), a_job.why);
+				a_job.mapMs, a_job.hookMaxMs, a_job.helmet, CameraText(a_job), HeadText(a_job), CutText(a_job), SourceText(a_job), a_job.why);
 		}
 
 		// Luminance (Rec. 709 weights on the 8 bit values) and mean color of
@@ -2194,7 +2238,37 @@ namespace Lodestone::Core::Portrait
 					const auto s = a_job->boxS;
 					std::vector<std::uint8_t> rgba(static_cast<std::size_t>(s) * s * 4);
 					bool converted = true;
-					for (std::uint32_t y = 0; y < s && converted; ++y) {
+					// The post-processed box first (D-P5-F); kMAIN when it was not
+					// read or is empty.
+					bool fromFb = false;
+					if (a_job->fbWanted && a_job->fbRaw.size() >= static_cast<std::size_t>(a_job->fbRowBytes) * s) {
+						for (std::uint32_t y = 0; y < s && converted; ++y) {
+							converted = ConvertRow(static_cast<DXGI_FORMAT>(a_job->fbFormat), a_job->fbRaw.data() + static_cast<std::size_t>(y) * a_job->fbRowBytes,
+								rgba.data() + static_cast<std::size_t>(y) * s * 4, s);
+						}
+						if (converted) {
+							std::uint64_t lit = 0;
+							for (std::size_t i = 0; i + 3 < rgba.size(); i += 4) {
+								if ((std::max)({ rgba[i], rgba[i + 1], rgba[i + 2] }) > kEmptyLevel) {
+									++lit;
+								}
+							}
+							const double n = static_cast<double>(s) * s;
+							a_job->lit = n > 0.0 ? 100.0 * static_cast<double>(lit) / n : 0.0;
+							fromFb = n > 0.0 && static_cast<double>(lit) / n > kEmptyShare;
+							if (!fromFb) {
+								a_job->reason = "empty";
+							}
+						} else {
+							a_job->reason = "format";
+							converted = true;
+						}
+					} else if (a_job->fbWanted) {
+						a_job->reason = "copy";
+					}
+					std::vector<std::uint8_t>().swap(a_job->fbRaw);
+					a_job->source = fromFb ? "fb-rtv" : "main";
+					for (std::uint32_t y = 0; y < s && converted && !fromFb; ++y) {
 						converted = ConvertRow(static_cast<DXGI_FORMAT>(a_job->format), a_job->raw.data() + static_cast<std::size_t>(y) * a_job->rowBytes,
 							rgba.data() + static_cast<std::size_t>(y) * s * 4, s);
 					}
@@ -2258,11 +2332,12 @@ namespace Lodestone::Core::Portrait
 			if (a_job->ok) {
 				const std::string cutLine = a_job->cutout ? std::format(" cut=[{}] lum={:.1f} tone=({:.1f},{:.1f},{:.1f}) opaque={:.1f}%", cut, lum, tone[0], tone[1], tone[2], opaque) :
 				                                            std::string();
-				spdlog::info("Portrait: #{} ok {} folder={} file={} size={} totalMs={:.2f} box=({},{},{}) tex={}x{} fmt={} poseFrames={} armFrames={} shadowToPose={:.2f} camToPose={:.2f} rootToPose={:.2f} crop={} port=({}) matrixCalls={} mapTries={} mapMs={:.3f} hookMaxMs={:.3f} helmet=[{}] slots=[{}] {} {}{}{} write={} deleted={} kept=[{}] keptPrisma=[{}] keptMagelight=[{}] removeErr=[{}] dropped={}{}{}",
+				spdlog::info("Portrait: #{} ok {} folder={} file={} size={} totalMs={:.2f} box=({},{},{}) tex={}x{} fmt={} poseFrames={} armFrames={} shadowToPose={:.2f} camToPose={:.2f} rootToPose={:.2f} crop={} port=({}) matrixCalls={} mapTries={} mapMs={:.3f} hookMaxMs={:.3f} helmet=[{}] slots=[{}] {} {}{}{} write={} deleted={} kept=[{}] keptPrisma=[{}] keptMagelight=[{}] removeErr=[{}] dropped={} {}{}{}",
 					a_job->seq, a_job->cutout ? "cutout" : "plain", a_job->folder, file, a_job->size, MsSince(a_job->t0), a_job->boxX, a_job->boxY, a_job->boxS,
 					a_job->texW, a_job->texH, a_job->format, a_job->poseFrames, a_job->armFrames, a_job->shadowToPose, a_job->camToPose, a_job->rootToPose,
 					a_job->crop, a_job->port, a_job->matrixCalls, a_job->mapTries, a_job->mapMs, a_job->hookMaxMs, a_job->helmet, a_job->slots, CameraText(*a_job), HeadText(*a_job),
-					CutText(*a_job), cutLine, write, removed.deleted, removed.kept, removed.keptPrisma, removed.keptMagelight, removed.errors, removed.dropped, a_job->diag.empty() ? "" : " ", a_job->diag);
+					CutText(*a_job), cutLine, write, removed.deleted, removed.kept, removed.keptPrisma, removed.keptMagelight, removed.errors, removed.dropped, SourceText(*a_job),
+					a_job->diag.empty() ? "" : " ", a_job->diag);
 			} else {
 				LogRefusal(*a_job);
 				SetLastFailure(a_job->code);
@@ -2271,6 +2346,260 @@ namespace Lodestone::Core::Portrait
 			g_busy.store(false, std::memory_order_release);
 			if (!removed.keptNames.empty()) {
 				RetryKept(a_job->seq, a_job->folder, a_job->key, std::move(removed.keptNames));
+			}
+		}
+
+		// ---------------------------------------------------------------
+		// the post-processed source (D-P5-F)
+		// ---------------------------------------------------------------
+
+		namespace Fb
+		{
+			using SiteFn = std::uint64_t(void*, std::uint64_t, std::uint64_t, std::uint64_t);
+
+			SiteFn*                    g_original = nullptr;
+			bool                       g_on = false;
+			std::string                g_off = "not installed";  // why the site is not ours
+			std::atomic<std::uint32_t> g_swapThread{ 0 };        // stored by the frame hook while a capture is open
+			// What the site did in the frame being drawn; reset at every swap
+			// of an open capture.
+			std::atomic<std::int32_t>  g_hits{ 0 };
+			std::atomic<std::int32_t>  g_foreign{ 0 };
+			bool                       g_have = false;     // the whole framebuffer was copied in this frame
+			std::string                g_reason;           // not copied: size or format
+			std::string                g_text;             // the framebuffer as the site saw it
+			std::uint32_t              g_format = 0;
+			double                     g_maxMs = 0.0;      // the longest time after the original call, this capture
+			ID3D11Texture2D*           g_copy = nullptr;     // the whole framebuffer, GPU side
+			ID3D11Texture2D*           g_staging = nullptr;  // the box, CPU side; side min(width, height)
+
+			bool InText(std::uintptr_t a_addr)
+			{
+				const auto text = REL::Module::get().segment(REL::Segment::textx);
+				return a_addr >= text.address() && a_addr < text.address() + text.size();
+			}
+
+			std::uintptr_t CallTarget(std::uintptr_t a_site)
+			{
+				std::int32_t rel = 0;
+				std::memcpy(&rel, reinterpret_cast<const void*>(a_site + 1), sizeof(rel));
+				return static_cast<std::uintptr_t>(static_cast<std::intptr_t>(a_site) + 5 + rel);
+			}
+
+			std::string HexBytes(std::uintptr_t a_addr, std::size_t a_n)
+			{
+				std::string out;
+				const auto* p = reinterpret_cast<const std::uint8_t*>(a_addr);
+				for (std::size_t i = 0; i < a_n; ++i) {
+					out += std::format("{}{:02X}", i ? " " : "", p[i]);
+				}
+				return out;
+			}
+
+			std::string Owner(std::uintptr_t a_addr)
+			{
+				HMODULE m = nullptr;
+				wchar_t buf[MAX_PATH]{};
+				if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+						reinterpret_cast<LPCWSTR>(a_addr), &m) || !m) {
+					return "no module";
+				}
+				GetModuleFileNameW(m, buf, MAX_PATH);
+				return std::format("{}+0x{:X}", std::filesystem::path(buf).filename().string(), a_addr - reinterpret_cast<std::uintptr_t>(m));
+			}
+
+			// The formats the worker converts as they are: 8 and 10 bit UNORM.
+			// A float framebuffer is not read (its encoding was never measured).
+			bool Accepted(DXGI_FORMAT a_fmt)
+			{
+				switch (a_fmt) {
+				case DXGI_FORMAT_R8G8B8A8_UNORM:
+				case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+				case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+				case DXGI_FORMAT_B8G8R8A8_UNORM:
+				case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+				case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+				case DXGI_FORMAT_B8G8R8X8_UNORM:
+				case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
+				case DXGI_FORMAT_B8G8R8X8_TYPELESS:
+				case DXGI_FORMAT_R10G10B10A2_UNORM:
+				case DXGI_FORMAT_R10G10B10A2_TYPELESS:
+					return true;
+				default:
+					return false;
+				}
+			}
+
+			void Release()
+			{
+				if (g_copy) {
+					g_copy->Release();
+					g_copy = nullptr;
+				}
+				if (g_staging) {
+					g_staging->Release();
+					g_staging = nullptr;
+				}
+			}
+
+			// After the original call, armed frames only: the whole framebuffer
+			// to a GPU texture, and the box staging made ahead of the copy.
+			void AtSite()
+			{
+				if (GetCurrentThreadId() != g_swapThread.load(std::memory_order_acquire)) {
+					g_foreign.fetch_add(1, std::memory_order_relaxed);
+					return;
+				}
+				g_hits.fetch_add(1, std::memory_order_relaxed);
+				g_have = false;
+				auto* renderer = RE::BSGraphics::Renderer::GetSingleton();
+				if (!renderer) {
+					return;
+				}
+				auto& rd = renderer->GetRuntimeData();
+				auto* dev = reinterpret_cast<ID3D11Device*>(rd.forwarder);
+				auto* ctx = reinterpret_cast<ID3D11DeviceContext*>(rd.context);
+				auto* rtv = rd.renderTargets[RE::RENDER_TARGETS::kFRAMEBUFFER].RTV;
+				if (!dev || !ctx || !rtv) {
+					g_reason = "size";
+					g_text = "none";
+					return;
+				}
+				ID3D11Resource* res = nullptr;
+				rtv->GetResource(&res);
+				ID3D11Texture2D* tex = nullptr;
+				if (res) {
+					res->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&tex));
+					res->Release();
+				}
+				if (!tex) {
+					g_reason = "size";
+					g_text = "not a 2D texture";
+					return;
+				}
+				D3D11_TEXTURE2D_DESC d{};
+				tex->GetDesc(&d);
+				D3D11_TEXTURE2D_DESC md{};
+				if (auto* m = rd.renderTargets[RE::RENDER_TARGETS::kMAIN].texture) {
+					m->GetDesc(&md);
+				}
+				std::uint32_t sw = 0, sh = 0;
+				if (auto* gs = RE::BSGraphics::State::GetSingleton()) {
+					sw = gs->screenWidth;
+					sh = gs->screenHeight;
+				}
+				g_format = static_cast<std::uint32_t>(d.Format);
+				g_text = std::format("fmt={} size={}x{} samples={} main={}x{} screen={}x{}", g_format, d.Width, d.Height, d.SampleDesc.Count, md.Width, md.Height, sw, sh);
+				if (d.Width != md.Width || d.Height != md.Height || d.Width != sw || d.Height != sh) {
+					g_reason = "size";
+				} else if (d.SampleDesc.Count > 1 || !Accepted(d.Format) || BytesPerPixel(d.Format) == 0) {
+					g_reason = "format";
+				} else {
+					if (g_copy) {
+						D3D11_TEXTURE2D_DESC have{};
+						g_copy->GetDesc(&have);
+						if (have.Width != d.Width || have.Height != d.Height || have.Format != d.Format) {
+							Release();
+						}
+					}
+					if (!g_copy) {
+						D3D11_TEXTURE2D_DESC cd{};
+						cd.Width = d.Width;
+						cd.Height = d.Height;
+						cd.MipLevels = 1;
+						cd.ArraySize = 1;
+						cd.Format = d.Format;
+						cd.SampleDesc.Count = 1;
+						cd.Usage = D3D11_USAGE_DEFAULT;
+						const HRESULT hr = dev->CreateTexture2D(&cd, nullptr, &g_copy);
+						if (FAILED(hr) || !g_copy) {
+							g_copy = nullptr;
+							g_reason = "copy";
+							g_text += std::format(" CreateTexture2D hr=0x{:08X}", static_cast<std::uint32_t>(hr));
+						}
+					}
+					if (g_copy && !g_staging) {
+						const std::uint32_t side = (std::min)(d.Width, d.Height);
+						D3D11_TEXTURE2D_DESC sd{};
+						sd.Width = side;
+						sd.Height = side;
+						sd.MipLevels = 1;
+						sd.ArraySize = 1;
+						sd.Format = d.Format;
+						sd.SampleDesc.Count = 1;
+						sd.Usage = D3D11_USAGE_STAGING;
+						sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+						const HRESULT hr = dev->CreateTexture2D(&sd, nullptr, &g_staging);
+						if (FAILED(hr) || !g_staging) {
+							g_staging = nullptr;
+							g_reason = "copy";
+							g_text += std::format(" CreateTexture2D staging hr=0x{:08X}", static_cast<std::uint32_t>(hr));
+						}
+					}
+					if (g_copy && g_staging) {
+						ctx->CopySubresourceRegion(g_copy, 0, 0, 0, 0, tex, 0, nullptr);
+						g_have = true;
+						g_reason.clear();
+					}
+				}
+				tex->Release();
+			}
+
+			std::uint64_t Thunk(void* a_1, std::uint64_t a_2, std::uint64_t a_3, std::uint64_t a_4)
+			{
+				const auto ret = g_original(a_1, a_2, a_3, a_4);
+				if (g_armed.load(std::memory_order_acquire)) {
+					const auto t0 = Clock::now();
+					try {
+						AtSite();
+					} catch (...) {
+						g_have = false;
+					}
+					g_maxMs = (std::max)(g_maxMs, MsSince(t0));
+				}
+				return ret;
+			}
+
+			// Every swap of an open capture, after the copy: what the site did
+			// belongs to the frame that just ended.
+			void EndOfSwap()
+			{
+				g_have = false;
+				g_hits.store(0, std::memory_order_relaxed);
+				g_foreign.store(0, std::memory_order_relaxed);
+			}
+
+			// At data load, with the other hooks. Only on 1.6.1170 and only on a
+			// five byte call into the game's code: a call another module already
+			// took is left to it.
+			void Install()
+			{
+				const auto ver = REL::Module::get().version();
+				if (ver != REL::Version(1, 6, 1170, 0)) {
+					g_off = std::format("runtime {}, the call site is only known for 1.6.1170", ver.string("."));
+					spdlog::info("Portrait: post-processed source off - {}; every capture copies kMAIN (source=main reason=site-taken).", g_off);
+					return;
+				}
+				const REL::Relocation<std::uintptr_t> fn{ REL::RelocationID(79947, 82084) };
+				const auto site = fn.address() + kSiteOffset;
+				const auto mod = REL::Module::get().base();
+				const bool isCall = *reinterpret_cast<const std::uint8_t*>(site) == 0xE8;
+				const auto target = isCall ? CallTarget(site) : 0;
+				const auto bytes = HexBytes(site, 8);
+				const auto where = isCall ? std::format("0x{:X} owner={}", target, Owner(target)) : std::string("not a call");
+				if (!isCall || !InText(target)) {
+					g_off = std::format("site rva=0x{:X} bytes=[{}] target={}, another module has the call", site - mod, bytes, where);
+					spdlog::info("Portrait: post-processed source off - {}; every capture copies kMAIN (source=main reason=site-taken).", g_off);
+					return;
+				}
+				// The plugin reserves no other trampoline: this is its only user.
+				SKSE::AllocTrampoline(64, false);
+				g_original = reinterpret_cast<SiteFn*>(target);
+				SKSE::GetTrampoline().write_call<5>(site, reinterpret_cast<std::uintptr_t>(&Thunk));
+				g_on = true;
+				g_off.clear();
+				spdlog::info("Portrait: post-processed source on - call site rva=0x{:X} was [{}] to {}, now [{}]; idle until a capture is armed.", site - mod, bytes,
+					where, HexBytes(site, 8));
 			}
 		}
 
@@ -2294,6 +2623,7 @@ namespace Lodestone::Core::Portrait
 				g_depthStaging->Release();
 				g_depthStaging = nullptr;
 			}
+			Fb::Release();
 			g_stageSide = 0;
 			g_stageFormat = 0;
 			auto job = std::move(g_active);
@@ -2429,6 +2759,8 @@ namespace Lodestone::Core::Portrait
 			g_fadeMinCf = 2.0f;
 			g_fadeMinFa = 2.0f;
 			g_lastWrites = 0;
+			Fb::g_maxMs = 0.0;
+			Fb::EndOfSwap();
 			g_armed.store(true, std::memory_order_release);
 			g_phase = Phase::kArmed;
 			return {};
@@ -2476,6 +2808,41 @@ namespace Lodestone::Core::Portrait
 				}
 			}
 			return ArmPose(a_job);
+		}
+
+		// At the copy, after the kMAIN box: the same box of the framebuffer the
+		// site copied in this frame, or why the capture stays on kMAIN.
+		void CopyFbBox(Job& a_job, ID3D11DeviceContext* a_ctx)
+		{
+			a_job.siteHits = Fb::g_hits.load(std::memory_order_relaxed);
+			a_job.siteForeign = Fb::g_foreign.load(std::memory_order_relaxed);
+			a_job.siteMaxMs = Fb::g_maxMs;
+			a_job.fbText = Fb::g_text;
+			if (!Fb::g_on) {
+				a_job.reason = "site-taken";
+				a_job.fbText = Fb::g_off;
+				return;
+			}
+			if (!Fb::g_have) {
+				a_job.reason = Fb::g_reason.empty() ? "site-taken" : Fb::g_reason;
+				if (Fb::g_reason.empty()) {
+					a_job.fbText = "the site did not copy this frame";
+				}
+				return;
+			}
+			D3D11_TEXTURE2D_DESC sd{};
+			Fb::g_staging->GetDesc(&sd);
+			const std::uint32_t bpp = BytesPerPixel(static_cast<DXGI_FORMAT>(Fb::g_format));
+			if (a_job.boxS > sd.Width || a_job.boxS > sd.Height || bpp == 0) {
+				a_job.reason = "size";
+				a_job.fbText += std::format(" staging={}x{}", sd.Width, sd.Height);
+				return;
+			}
+			const D3D11_BOX box{ a_job.boxX, a_job.boxY, 0, a_job.boxX + a_job.boxS, a_job.boxY + a_job.boxS, 1 };
+			a_ctx->CopySubresourceRegion(Fb::g_staging, 0, 0, 0, 0, Fb::g_copy, 0, &box);
+			a_job.fbFormat = Fb::g_format;
+			a_job.fbRowBytes = a_job.boxS * bpp;
+			a_job.fbWanted = true;
 		}
 
 		// The swap after the third camera update with the pose: the square
@@ -2661,6 +3028,7 @@ namespace Lodestone::Core::Portrait
 				const D3D11_BOX cbox{ job.boxX, job.boxY, 0, job.boxX + s, job.boxY + s, 1 };
 				ctx->CopySubresourceRegion(g_staging, 0, 0, 0, 0, tex, 0, &cbox);
 				ctx->CopyResource(g_depthStaging, dtex);
+				CopyFbBox(job, ctx);
 				g_phase = Phase::kMapping;
 				return;
 			}
@@ -2682,12 +3050,21 @@ namespace Lodestone::Core::Portrait
 			}
 			const D3D11_BOX box{ job.boxX, job.boxY, 0, job.boxX + s, job.boxY + s, 1 };
 			ctx->CopySubresourceRegion(g_staging, 0, 0, 0, 0, tex, 0, &box);
+			CopyFbBox(job, ctx);
 			g_phase = Phase::kMapping;
 		}
 
+		// Every box the capture needs is read back.
+		bool ReadDone(const Job& a_job)
+		{
+			return a_job.colorRows >= a_job.boxS && (!a_job.fbWanted || a_job.fbRows >= a_job.boxS) && (!a_job.cutout || a_job.depthRows >= a_job.dbs);
+		}
+
 		// One read-back step per frame that never waits. The plain capture
-		// reads its box in one step; the cutout reads a slice of at most
-		// kMapBudget bytes, the color box first, then the depth box.
+		// reads each box in one step; the cutout reads a slice of at most
+		// kMapBudget bytes. The kMAIN box first, then the framebuffer box when
+		// it was copied (D-P5-F), then the depth box of the cutout. A failed
+		// read of the framebuffer box keeps the capture on kMAIN.
 		void MapStep()
 		{
 			auto& job = *g_active;
@@ -2697,15 +3074,35 @@ namespace Lodestone::Core::Portrait
 				FailActive("no context at Map");
 				return;
 			}
-			const bool          color = !job.cutout || job.colorRows < job.boxS;
-			ID3D11Texture2D*    tex = color ? g_staging : g_depthStaging;
-			const std::uint32_t total = color ? job.boxS : job.dbs;
-			const std::uint32_t rowBytes = color ? job.rowBytes : job.dbs * job.depthBpp;
-			const std::size_t   x0 = color ? 0 : static_cast<std::size_t>(job.dbx) * job.depthBpp;
-			const std::uint32_t y0 = color ? 0 : job.dby;
-			std::uint32_t&      done = color ? job.colorRows : job.depthRows;
-			auto&               out = color ? job.raw : job.depthRaw;
+			enum class Part
+			{
+				kColor,
+				kFb,
+				kDepth,
+			};
+			const Part part = job.colorRows < job.boxS               ? Part::kColor :
+			                  job.fbWanted && job.fbRows < job.boxS ? Part::kFb :
+			                                                          Part::kDepth;
+			const bool          color = part == Part::kColor;
+			const bool          fb = part == Part::kFb;
+			ID3D11Texture2D*    tex = color ? g_staging : fb ? Fb::g_staging : g_depthStaging;
+			const std::uint32_t total = part == Part::kDepth ? job.dbs : job.boxS;
+			const std::uint32_t rowBytes = color ? job.rowBytes : fb ? job.fbRowBytes : job.dbs * job.depthBpp;
+			const std::size_t   x0 = part == Part::kDepth ? static_cast<std::size_t>(job.dbx) * job.depthBpp : 0;
+			const std::uint32_t y0 = part == Part::kDepth ? job.dby : 0;
+			std::uint32_t&      done = color ? job.colorRows : fb ? job.fbRows : job.depthRows;
+			auto&               out = color ? job.raw : fb ? job.fbRaw : job.depthRaw;
 			if (!tex || rowBytes == 0) {
+				if (fb) {
+					job.fbWanted = false;
+					job.reason = "copy";
+					job.fbText += " no staging at Map";
+					if (ReadDone(job)) {
+						job.ok = true;
+						EndActive();
+					}
+					return;
+				}
 				FailActive(std::format("no {} staging at Map", color ? "color" : "depth"));
 				return;
 			}
@@ -2720,6 +3117,16 @@ namespace Lodestone::Core::Portrait
 				return;
 			}
 			if (FAILED(hr) || !m.pData) {
+				if (fb) {
+					job.fbWanted = false;
+					job.reason = "copy";
+					job.fbText += std::format(" Map hr=0x{:08X} on try {}", static_cast<std::uint32_t>(hr), job.mapTries);
+					if (ReadDone(job)) {
+						job.ok = true;
+						EndActive();
+					}
+					return;
+				}
 				FailActive(std::format("Map hr=0x{:08X} on try {}", static_cast<std::uint32_t>(hr), job.mapTries), true);
 				return;
 			}
@@ -2735,7 +3142,7 @@ namespace Lodestone::Core::Portrait
 			done += rows;
 			++job.mapSteps;
 			job.mapMs = (std::max)(job.mapMs, MsSince(t0));
-			if (job.colorRows >= job.boxS && (!job.cutout || job.depthRows >= job.dbs)) {
+			if (ReadDone(job)) {
 				job.ok = true;
 				EndActive();
 			}
@@ -2749,6 +3156,8 @@ namespace Lodestone::Core::Portrait
 				return;
 			}
 			const auto t0 = Clock::now();
+			// The site copies only on this thread, the one that draws the frame.
+			Fb::g_swapThread.store(GetCurrentThreadId(), std::memory_order_release);
 			try {
 				if (!g_active) {
 					{
@@ -2835,6 +3244,7 @@ namespace Lodestone::Core::Portrait
 				Disarm();
 				FailActive("exception in the frame hook");
 			}
+			Fb::EndOfSwap();
 			if (g_active) {
 				g_active->hookMaxMs = (std::max)(g_active->hookMaxMs, MsSince(t0));
 			}
@@ -3086,6 +3496,16 @@ namespace Lodestone::Core::Portrait
 			g_ready.store(true, std::memory_order_release);
 			spdlog::info("Portrait: installed ({} runtime): frame hook at the entry of Main::Swap 0x{:X} (entry bytes before {}), worldToCam rebuild at 0x{:X} (entry bytes {}), ThirdPersonState Update/GetRotation/GetTranslation. Idle until a capture is asked.",
 				REL::Module::IsAE() ? "AE" : "SE", target.address(), before, toScreen.address(), rebuild);
+
+			// The post-processed source (D-P5-F). Its failure leaves the
+			// capture on kMAIN, never without the capture.
+			try {
+				Fb::Install();
+			} catch (const std::exception& e) {
+				Fb::g_on = false;
+				Fb::g_off = std::format("install failed: {}", e.what());
+				spdlog::info("Portrait: post-processed source off - {}; every capture copies kMAIN (source=main reason=site-taken).", Fb::g_off);
+			}
 		} catch (const std::exception& e) {
 			spdlog::error("Portrait: NOT installed - {}. CapturePlayerPortrait answers \"\" this session.", e.what());
 		} catch (...) {
