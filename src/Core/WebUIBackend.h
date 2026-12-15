@@ -102,7 +102,7 @@ namespace Lodestone::Core
 		//
 		// False means the backend has logged why and the create is refused on the
 		// spot. The default accepts: a backend whose framework gives no way to
-		// know (Prisma UI, Meridian UI) says nothing here and finds out, or not,
+		// know (Prisma UI) says nothing here and finds out, or not,
 		// when the view is built.
 		virtual bool AcceptsViewPath(const char* a_viewPath) const
 		{
@@ -119,20 +119,18 @@ namespace Lodestone::Core
 		// info level, never at error level. A probe that logs a failure teaches
 		// users to report a non-problem.
 		//
-		// WHEN THIS RUNS IS THE BACKEND'S BUSINESS, and the two backends here
-		// differ completely. Prisma UI answers a direct request and is settled
-		// when Probe() returns. Meridian UI answers a two-step SKSE handshake
-		// and is not available until kInputLoaded, so its Probe() only arms the
-		// handshake. That is why the bridge does not choose a backend here -
-		// see WebUIBridge.cpp, Resolve().
+		// WHEN THIS RUNS IS THE BACKEND'S BUSINESS. Prisma UI answers a direct
+		// request and is settled when Probe() returns. Magelight UI answers a
+		// direct request too, and is asked again at kInputLoaded in case the
+		// first answer was early. That is why the bridge does not choose a
+		// backend here - see WebUIBridge.cpp, Resolve().
 		virtual void Probe() = 0;
 
 		// Every SKSE message, forwarded from plugin.cpp through the bridge.
 		//
-		// EXISTS BECAUSE ONE BACKEND IS ACQUIRED BY MESSAGE RATHER THAN BY
-		// REQUEST. Meridian's loader has to see kPostPostLoad to ask for a
-		// version and kInputLoaded to ask for the API; nothing else in this
-		// plugin needs those two seams. Prisma's implementation is empty, and
+		// EXISTS BECAUSE A BACKEND MAY NEED LOAD SEAMS OF ITS OWN. Magelight
+		// asks for its API again at kInputLoaded and registers Lodestone as a
+		// mod there and at kDataLoaded. Prisma's implementation is empty, and
 		// that is the honest shape - a backend that needs no lifecycle sees
 		// none.
 		virtual void HandleSKSEMessage(SKSE::MessagingInterface::Message* a_msg) = 0;
@@ -140,8 +138,8 @@ namespace Lodestone::Core
 		// Whether this backend is present and usable right now.
 		//
 		// Read on every native call. Must be cheap and must not block. May go
-		// from false to true during load, which is exactly what the handshake
-		// backend does.
+		// from false to true during load, which is what a backend asked again
+		// at a later seam does.
 		virtual bool IsAvailable() const = 0;
 
 		// --- Capability -------------------------------------------------------
@@ -163,11 +161,9 @@ namespace Lodestone::Core
 
 		// Builds a view from a path relative to this backend's view root.
 		//
-		// THE VIEW ID IS PASSED BECAUSE ONE BACKEND NEEDS IT AS A NAME. Meridian
-		// keys browsers by a unique string and returns the same browser for the
-		// same name; the consumer's own view id is exactly that string, and
-		// handing it over is what makes a repeated create idempotent on that
-		// side too. Prisma has no such concept and ignores it.
+		// THE VIEW ID IS PASSED SO A BACKEND CAN USE IT AS A NAME. Magelight
+		// hands it to the host as the view's name; Prisma has no such concept
+		// and ignores it.
 		//
 		// Returns 0 on failure. The backend is responsible for arranging that
 		// WebUIBackendCallbacks::ViewReady fires for the returned handle once
@@ -277,6 +273,5 @@ namespace Lodestone::Core
 	{
 		IWebUIBackend* PrismaUI();
 		IWebUIBackend* MagelightUI();
-		IWebUIBackend* MeridianUI();
 	}
 }

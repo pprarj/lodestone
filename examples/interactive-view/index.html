@@ -13,34 +13,25 @@
   SHIP IT TO BOTH ROOTS, because which backend the player has is not your
   choice:
 
+    Magelight UI   Data\Magelight\<YourModName>\
     Prisma UI      Data\PrismaUI\views\<YourModName>\
-    Meridian UI    Data\MeridianUI\<YourModName>\
 
-  The same bytes work on both. The path you pass to WebUICreateView does not
-  change; only where it is rooted does.
-
-  THE TWO ROOTS ARE NOT SYMMETRIC, and copying one shape onto the other breaks
-  things. Prisma UI shares its root between every consumer. Meridian UI gives
-  each mod its own top-level folder and enforces it: the folder name IS the URL
-  host, and its traversal guard refuses a file that does not resolve inside that
-  host's own real folder. Two mods under one shared host cannot both work there.
-
-  The Meridian root lost an intermediate Lodestone\ level in DLL 1.23.0. If you
-  are reading an older copy of this file, move your folder up one and gate on
-  Lodestone.GetVersion() >= 1023000.
+  The path you pass to WebUICreateView does not change; only where it is
+  rooted does. Meridian UI support was removed in DLL 1.64.0.
 
   THE THING THIS EXAMPLE IS ACTUALLY ABOUT: INPUT IS NOT GUARANTEED.
 
   A view receives clicks and keystrokes only while it holds focus, and not every
   backend can give it focus. Ask before you assume:
 
-    Lodestone.WebUIHasCapability("view-focus")     True on Meridian UI
-                                                   False on Prisma UI
+    Lodestone.WebUIHasCapability("view-focus")     True on Magelight UI
+                                                   True on Prisma UI since DLL 1.27.0
+                                                   False with no backend
 
   Do NOT ask "focus-stack" instead. It is a different question - whether TWO
   views can hold focus independently - it answers False on every backend, and it
   will go on answering False. Asking it when you meant "view-focus" tells you
-  the one backend that CAN take a click cannot.
+  a backend that CAN take a click cannot.
 
   So this page is written to be useful with or without focus. Everything it
   displays keeps working; the controls simply say they are unavailable. That is

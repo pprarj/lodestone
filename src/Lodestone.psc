@@ -1277,26 +1277,27 @@ Int Function GetEquipBlockCount() global native
 ; Papyrus-only mod cannot reach one at all, and cannot even ask whether one is
 ; installed.
 ;
-; Three backends are supported: Prisma UI, since DLL 1.17.0, Meridian UI, since
-; 1.21.0, and Magelight UI, since 1.36.0. ONE of them is used per session. Ask
-; WebUIGetBackend at runtime if you want to know which - do not assume, and do
-; not branch on it: ask WebUIHasCapability when the answer decides something.
+; Two backends are supported: Magelight UI, since DLL 1.36.0, and Prisma UI,
+; since 1.17.0. ONE of them is used per session. Ask WebUIGetBackend at runtime
+; if you want to know which - do not assume, and do not branch on it: ask
+; WebUIHasCapability when the answer decides something.
 ;
-; WHICH ONE YOU GET, when more than one is installed: Prisma UI, then Magelight
-; UI, then Meridian UI, unless the user says otherwise with WebUIBackend in
-; Data\SKSE\Plugins\Lodestone.ini (PrismaUI, MagelightUI or MeridianUI; a name
-; that is not installed leaves the bridge inactive, it does not fall to another).
-; The choice is made once at load and the log line says which won.
+; WHICH ONE YOU GET, when both are installed: Magelight UI, then Prisma UI,
+; unless the user says otherwise with WebUIBackend in
+; Data\SKSE\Plugins\Lodestone.ini (MagelightUI or PrismaUI; a name that is not
+; installed leaves the bridge inactive, it does not fall to the other). The
+; choice is made once at load and the log line says which won.
 ;
-; THAT ORDER CHANGED IN 1.36.0. Until 1.35.x it was Meridian UI first, then
-; Prisma UI. Meridian UI was withdrawn from the Nexus by its author, who points
-; players at Magelight UI, so a player with Prisma UI and Meridian UI both
-; installed now gets Prisma UI where they used to get Meridian UI. A consumer
-; that depends on the old pick sets WebUIBackend, or asks WebUIHasCapability.
+; THAT ORDER CHANGED IN 1.64.0. From 1.36.0 to 1.63.x it was Prisma UI first,
+; then Magelight UI, so a player with both installed now gets Magelight UI where
+; they used to get Prisma UI. A consumer that depends on the old pick sets
+; WebUIBackend, or asks WebUIHasCapability.
 ;
-; If you need Meridian UI specifically, gate on GetVersion() >= 1021000. If any
-; backend will do - which is the point of this surface - gate on 1018000 and ask
-; WebUIAvailable.
+; Meridian UI support was removed in 1.64.0. A WebUIBackend line that still
+; names it is treated as auto, with a warning in the log.
+;
+; Gate on GetVersion() >= 1018000 and ask WebUIAvailable: any backend will do,
+; which is the point of this surface.
 ;
 ; THAT SAID 1017000 UNTIL 1.23.1, AND IT WAS WRONG IN A WAY THAT WOULD HAVE BITTEN.
 ; 1017000 is the floor of the OLD Prisma* names; this paragraph is about the
@@ -1317,10 +1318,10 @@ Int Function GetEquipBlockCount() global native
 ;
 ; THERE IS A FOCUS SURFACE SINCE 1.22.0, AND IT ANSWERS DIFFERENTLY PER BACKEND.
 ; WebUIFocusView, WebUIClearFocus and WebUIIsViewFocused give one view the mouse
-; and keyboard. ASK WebUIHasCapability("view-focus") FIRST: it is True on Meridian
-; UI, True on Prisma UI since 1.27.0 and False there before it, True on Magelight
-; UI, and False with no backend. What focus costs on each backend is written at
-; those functions.
+; and keyboard. ASK WebUIHasCapability("view-focus") FIRST: it is True on
+; Magelight UI, True on Prisma UI since 1.27.0 and False there before it, and
+; False with no backend. What focus costs on each backend is written at those
+; functions.
 ;
 ; DO NOT ASK "focus-stack" TO FIND THIS OUT. It answers False on both backends,
 ; before AND after 1.22.0, and it is a different question:
@@ -1370,12 +1371,6 @@ Int Function GetEquipBlockCount() global native
 ; run, and the page waits to be shown. Nothing errors and nothing logs.
 ;
 ; Gate on GetVersion() >= 1018000 for the surface, and >= 1022000 for focus.
-;
-; AND >= 1023000 IF YOU SHIP FOR MERIDIAN UI, because 1.23.0 moved that root:
-; Data\MeridianUI\<asViewPath>, not Data\MeridianUI\Lodestone\<asViewPath>. See
-; WebUICreateView. A page installed under the old root is not found, and the
-; framework cannot tell you so - it reports the error page as a page that
-; loaded. Gate, and move the folder.
 
 ; Whether a web UI backend is present and answered.
 ;
@@ -1390,8 +1385,8 @@ Bool Function WebUIAvailable() global native
 ; asViewPath is relative to the active backend's view root. It must be at least
 ; a folder and a file - "MyMod/index.html" - because the first folder names YOU.
 ;
-; NAME THE FILE. There is no directory index and no default document on the
-; Meridian side: "MyMod/" does not serve index.html, it serves a 404.
+; NAME THE FILE. The bridge promises no directory index and no default
+; document: pass "MyMod/index.html", not "MyMod/".
 ;
 ; PACKAGING, AND THIS PART IS SPECIFIC TO THE BACKEND YOU ARE RUNNING RATHER THAN
 ; PART OF THIS CONTRACT. The path you pass does not change; where it is rooted
@@ -1399,40 +1394,17 @@ Bool Function WebUIAvailable() global native
 ;
 ;   Prisma UI      Data\PrismaUI\views\<asViewPath>
 ;   Magelight UI   Data\Magelight\<asViewPath>
-;   Meridian UI    Data\MeridianUI\<asViewPath>
 ;
 ; So "MyMod/index.html" reads Data\PrismaUI\views\MyMod\index.html under the
-; first, Data\Magelight\MyMod\index.html under the second and
-; Data\MeridianUI\MyMod\index.html under the third.
+; first and Data\Magelight\MyMod\index.html under the second.
 ;
 ; SHIP YOUR PAGE TO EVERY ROOT whose backend you want to work with, and that is
-; the same folder copied, not different pages: the same file was measured working
-; unmodified on Prisma UI and Meridian UI. On Magelight UI the file must exist at
-; that path when you call WebUICreateView - the bridge checks and answers False,
-; with a line in the log, if it does not; and asViewPath may not be absolute, hold
-; a ':' or climb with '..'. A Magelight UI page is served from the Data\Magelight
-; tree together with every other mod's, so name your folder after your mod.
-;
-; THE MERIDIAN ROOT CHANGED IN 1.23.0, AND IT IS A HARD BREAK. It used to be
-; Data\MeridianUI\Lodestone\<asViewPath> - one host owned by this framework, with
-; every consumer nested inside it. That layout cannot work: with two mods both
-; shipping Data\MeridianUI\Lodestone\, only ONE is visible and which one depends
-; on your mod order. Measured in game, three times, with the roles swapping when
-; the order was inverted.
-;
-; It is not a defect in Meridian UI. That framework serves each mod from its own
-; folder on purpose - Data\MeridianUI\<YourModName>\, with the folder name as the
-; URL host - and its traversal guard refuses a file that does not resolve inside
-; the host's own real folder. Two mods sharing one host is outside that model.
-;
-; So if you shipped to the old root, MOVE YOUR FOLDER UP ONE LEVEL. There is no
-; fallback and there cannot be one: a missing page on that backend produces an
-; error page that loads successfully, so the framework cannot tell "wrong root"
-; from "working" and cannot retry the other one.
-;
-; THE TWO ROOTS ARE NO LONGER SYMMETRIC, AND THAT IS CORRECT. Prisma UI keeps its
-; shared Data\PrismaUI\views\ root, where four consumers coexist today, because
-; it has no such guard. Do not "fix" one to look like the other.
+; the same folder copied, not different pages. On Magelight UI the file must
+; exist at that path when you call WebUICreateView - the bridge checks and
+; answers False, with a line in the log, if it does not; and asViewPath may not
+; be absolute, hold a ':' or climb with '..'. A Magelight UI page is served from
+; the Data\Magelight tree together with every other mod's, so name your folder
+; after your mod.
 ;
 ; Returns True when the request was accepted - NOT when the panel is on screen.
 ; Wait for LodestoneWebUIViewReady, or poll WebUIIsViewReady, before calling
@@ -1445,9 +1417,9 @@ Bool Function WebUIAvailable() global native
 ; Idempotent: calling it again with the same id returns True and creates nothing.
 ;
 ; Returns False if no backend is present, if either argument is empty, if
-; asViewPath names no folder before the file, or - on Meridian UI - if that first
-; folder is not usable as a URL host. All four write a line naming the reason;
-; none of them fails quietly.
+; asViewPath names no folder before the file, or - on Magelight UI - if the file
+; is missing or the path is refused, as above. Each writes a line naming the
+; reason; none of them fails quietly.
 Bool Function WebUICreateView(String asViewId, String asViewPath) global native
 
 ; Whether the view exists and its page has finished loading.
@@ -1557,9 +1529,9 @@ Bool Function WebUIDestroyView(String asViewId) global native
 ; for an empty name, or when the slots are full.
 Bool Function WebUIRegisterListener(String asViewId, String asJsFunction, String asModEvent) global native
 
-; Name of the active web UI backend - "PrismaUI", "MagelightUI" or "MeridianUI"
-; today, in the order the bridge prefers them. Empty string when no backend is
-; present.
+; Name of the active web UI backend - "MagelightUI" or "PrismaUI" today, in the
+; order the bridge prefers them. Empty string when no backend is present.
+; "MeridianUI" is no longer an answer: Meridian UI support was removed in 1.64.0.
 ;
 ; THIS IS FOR YOUR LOG, NOT FOR YOUR CONTROL FLOW. Do not branch on it. A
 ; consumer that writes If WebUIGetBackend() == "PrismaUI" has moved the vendor
@@ -1585,7 +1557,7 @@ String Function WebUIGetBackend() global native
 ; Added in 1.50.0:
 ;   "animation-events"  can WebUIRegisterAnimationEvents hand the player's
 ;                       animation events to a page. Answered by Lodestone, not
-;                       by the backend: True on all three backends on SE and AE,
+;                       by the backend: True on every backend on SE and AE,
 ;                       False on VR and when Lodestone could not listen.
 ;
 ; Added in 1.54.1:
@@ -1596,11 +1568,11 @@ String Function WebUIGetBackend() global native
 ; THE ANSWERS DEPEND ON THE BACKEND, WHICH IS THE ENTIRE POINT OF ASKING HERE
 ; RATHER THAN ASKING WHICH BACKEND IT IS. As of 1.27.0:
 ;
-;                  Prisma UI   Meridian UI   Magelight UI (1.36.0)
-;   focus-stack    False       False         False
-;   view-focus     True        True          True
-;   view-order     True        True          asked of the host
-;   inspector      True        False         asked of the host
+;                  Prisma UI   Magelight UI (1.36.0)
+;   focus-stack    False       False
+;   view-focus     True        True
+;   view-order     True        asked of the host
+;   inspector      True        asked of the host
 ;
 ; Magelight UI answers "view-order" and "inspector" from the host's own
 ; QueryCapability, so they follow the installed Magelight UI rather than this
@@ -1615,15 +1587,14 @@ String Function WebUIGetBackend() global native
 ;   focus-stack   can TWO views hold focus independently?
 ;   view-focus    can ONE view receive a click at all?
 ;
-; Meridian UI answers False to the first and True to the second, and both answers
-; are correct: it gives one view the keyboard and forbids two views holding it at
-; once. If you ask "focus-stack" meaning "can my panel take a click", you get
-; False on the one backend that can, and you ship a panel that never offers input.
+; Magelight UI answers False to the first and True to the second, and both
+; answers are correct: it gives one view the keyboard and forbids two views
+; holding it at once. If you ask "focus-stack" meaning "can my panel take a
+; click", you get False on a backend that can, and you ship a panel that never
+; offers input.
 ;
-; "focus-stack" is False on both, for different reasons - one has no focus stack,
-; the other arbitrates so that exactly one view holds focus at a time - and a
-; consumer asking that question does not have to care which. IT STAYS False. It
-; is not waiting to be implemented.
+; "focus-stack" is False on both, and a consumer asking that question does not
+; have to care why. IT STAYS False. It is not waiting to be implemented.
 ;
 ; Returns False when no backend is present.
 Bool Function WebUIHasCapability(String asCapability) global native
@@ -1673,22 +1644,18 @@ Int Function WebUIGetListenerSlotsFree() global native
 ; on screen, expect to take its keyboard, and expect its cursor to be stranded
 ; when yours lets go. Nothing in this bridge can prevent either.
 ;
-; THE CHORD IS NOT THE SAME MECHANISM ON THE TWO BACKENDS, and the difference
-; can reach your page:
+; THE CHORD IS LODESTONE'S ON BOTH BACKENDS, BUT IT IS NOT READ THE SAME WAY,
+; and the difference can reach your page. On both it releases focus and never
+; gives it, and only for views of this bridge.
 ;
-;                    Meridian UI                 Prisma UI
-;   who checks it    the backend                 Lodestone
-;   what it does     toggles focus               releases focus, never gives it
-;   which views      the one holding focus       views of THIS bridge only
-;   your page        never sees the chord        MAY see the chord first
-;
-; The last row was measured: with a Prisma text field focused, Ctrl+Backspace
+; ON PRISMA UI it is read by a game input handler, and your page MAY see the
+; chord first. That was measured: with a Prisma text field focused, Ctrl+Backspace
 ; reached the page as a keystroke while Lodestone was releasing the focus. If
 ; your page reacts to that chord, it will react before it loses focus. And the
 ; chord on Prisma UI does not touch another mod's Prisma panel - that panel is
 ; not this bridge's to release.
 ;
-; MAGELIGHT UI, SINCE 1.36.0, IS A THIRD SHAPE. Focus there is the host's UI mode:
+; ON MAGELIGHT UI, SINCE 1.36.0, focus is the host's UI mode:
 ; one owner across every mod, which the host raises its own menu for. While a view
 ; of this bridge holds it, keys go to the page and NO game input handler sees them,
 ; so Lodestone cannot use the input handler it uses on Prisma UI. It reads the
@@ -1709,31 +1676,18 @@ Int Function WebUIGetListenerSlotsFree() global native
 ; the backend's, and it is not the same promise as "focus-stack" - see
 ; WebUIHasCapability.
 ;
-; THAT RULE STOPS AT THE BRIDGE. On Meridian UI, taking focus DEPOSES whichever
-; Meridian UI browser held it, including browsers that belong to mods which never
-; heard of Lodestone: the backend keeps one owner across all of its consumers,
-; and the call this bridge makes is the one that claims rather than waits. The
-; reverse is covered - if another mod takes focus from your view, the bridge
-; observes it and WebUIIsViewFocused turns False, a fraction of a second later.
-;
-; AND IT DOES NOT REACH PRISMA UI AT ALL. If another mod has a Prisma UI panel
-; focused when your view takes focus on Meridian UI, both frameworks hold input
-; at once and keys reach both. That was measured in game, with Meridian UI
-; claiming focus over a focused Prisma UI panel: the two frameworks do not
-; negotiate focus with each other, and the Prisma UI side never lets go. The
-; panic chord below releases only the Meridian UI side - Lodestone's own chord
-; for Prisma UI exists only when Prisma UI is the backend, and even then it
-; releases only views of this bridge. Nothing in this bridge
-; can prevent it, so if your panel can open while another mod's Prisma UI panel
-; has focus, plan for that.
+; THAT RULE STOPS AT THE BRIDGE. Panels of other mods, on either framework, are
+; outside it, and nothing in this bridge arbitrates between them and yours; the
+; panic chord releases only views of this bridge. If your panel can open while
+; another mod's panel has focus, plan for that.
 ;
 ; FOCUS IS TAKEN AWAY BEHIND YOUR BACK, ON PURPOSE. Lodestone releases it when a
 ; save is loaded, when a new game starts, and when any menu that pauses the game
-; opens. The player can also drop it at any moment with the panic chord - the
-; backend's own on Meridian UI, Lodestone's on Prisma UI and on Magelight UI, the
-; same setting on all - Ctrl+Backspace by default, settable as WebUIPanicKeys in
-; Data\SKSE\Plugins\Lodestone.ini. YOU CANNOT DISABLE THAT, and you should not
-; want to: it is what stops a broken page from making the game unplayable.
+; opens. The player can also drop it at any moment with the panic chord,
+; Lodestone's own on both backends: Ctrl+Backspace by default, settable as
+; WebUIPanicKeys in Data\SKSE\Plugins\Lodestone.ini. YOU CANNOT DISABLE THAT,
+; and you should not want to: it is what stops a broken page from making the
+; game unplayable.
 ;
 ; So never assume you still have focus because you asked for it once. Ask
 ; WebUIIsViewFocused.
@@ -1757,8 +1711,8 @@ Int Function WebUIGetListenerSlotsFree() global native
 ; AND DO NOT TRUST "READY" AS PROOF THAT YOUR PAGE LOADED. This is the one place
 ; where that distinction can hurt the player rather than you.
 ;
-; A missing or misnamed page does not fail on the Meridian backend: it produces
-; an error page, and an error page is HTML that loads successfully. So the view
+; A missing or misnamed page need not fail: a backend can answer it with an
+; error page, and an error page is HTML that loads successfully. Then the view
 ; reports ready, LodestoneWebUIViewReady fires, WebUIGetViewState answers 2, and
 ; a JS listener registers - all exactly as they would for the page you meant. The
 ; bridge cannot tell the two apart and does not pretend to.
@@ -2835,3 +2789,31 @@ String Function GetPlayerPortrait(String asFolder, String asKey = "") global nat
 ;   other       - anything else (bad folder or size, not installed this session, the renderer, writing the file); the line in Lodestone.log says what
 ; Since 1.54.0, when SmoothCam is loaded and moves the camera off the pose, the capture asks it for the camera through its modder API for the pose frames and gives it back after them; without SmoothCam nothing is asked.
 String Function GetPlayerPortraitFailure() global native
+
+; --- Camera field of view (added in DLL 1.63.0) -------------------------------
+;
+; Requires Lodestone.GetVersion() >= 1063000 (1.63.0).
+;
+; The two field of view numbers the player camera holds right now, in degrees,
+; read from the engine's camera object - not from the INI. Utility.GetINIFloat
+; on fDefaultWorldFOV:Display or fDefault1stPersonFOV:Display gives what a
+; setting holds, which need not be what the camera holds. The vanilla
+; Camera.GetWorldFieldOfView / Camera.GetFirstPersonFieldOfView are declared in
+; Camera.psc but no SKSE build binds them.
+;
+; Both return 0.0 when there is no camera yet or the value is outside 1 to 179
+; degrees: treat 0.0 as "unknown" and fall back to your own source (the INI).
+;
+; The console command "fov <a> <b>" puts its FIRST number into BOTH of these
+; (read in the 1.7.104 executable); its second number goes only to the
+; fDefault1stPersonFOV:Display setting. Which of the two the game draws the
+; first person view with is not settled here: measure it in your mod.
+;
+; Not latent: they do not wait for a frame, so calling them every frame is cheap.
+; Lodestone.log gets one line for each the first time it is called after a load.
+
+; PlayerCamera firstPersonFOV, degrees. 0.0 when unknown.
+Float Function GetFirstPersonFOV() global native
+
+; PlayerCamera worldFOV, degrees. 0.0 when unknown.
+Float Function GetWorldFOV() global native

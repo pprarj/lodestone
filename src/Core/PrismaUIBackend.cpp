@@ -99,7 +99,7 @@ namespace Lodestone::Core
 		// nothing but the handle the coordinator hands back, and still needs
 		// nothing else for the other operations.
 		//
-		// NO LOCK, the same contract as the Meridian backend's table. Everything
+		// NO LOCK, the same contract as the Magelight backend's table. Everything
 		// that touches it runs on the main game thread: the view operations
 		// arrive there from the coordinator, and the poll and the panic release
 		// are posted there. The input sink below does NOT read it - it only posts.
@@ -130,7 +130,7 @@ namespace Lodestone::Core
 
 		// --- Watching focus -----------------------------------------------------
 		//
-		// WHY A POLL, AND THE SAME ONE THE MERIDIAN BACKEND RUNS. Prisma has a
+		// WHY A POLL. Prisma has a
 		// DOM-ready callback but no focus-changed one; HasFocus() is a question,
 		// so the answer has to be asked for. The alternative - reporting what
 		// SetFocus and ClearFocus requested - is the mirror of intent the
@@ -142,9 +142,8 @@ namespace Lodestone::Core
 		// by up to one interval. What it must never do is claim focus that does
 		// not exist, and it cannot: it only ever reports what HasFocus answered.
 
-		// How often the views are asked. Same interval as the Meridian backend,
-		// for the same reason: a player cannot tell a tenth of a second from
-		// instant, and the cost is one call per view.
+		// How often the views are asked. A player cannot tell a tenth of a
+		// second from instant, and the cost is one call per view.
 		constexpr auto kFocusPollInterval = std::chrono::milliseconds(100);
 
 		// How many live views there are. Read by the watcher thread, written on
@@ -179,9 +178,8 @@ namespace Lodestone::Core
 		}
 
 		// Sleeps, and posts one PollFocus to the game thread per interval while
-		// any view exists. Never exits - the reasoning is the Meridian backend's
-		// WatcherLoop, and it holds unchanged: a thread that stops and restarts
-		// has a window where a new view goes unwatched.
+		// any view exists. Never exits: a thread that stops and restarts has a
+		// window where a new view goes unwatched.
 		void WatcherLoop()
 		{
 			for (;;) {
@@ -208,7 +206,7 @@ namespace Lodestone::Core
 		// --- The panic chord ----------------------------------------------------
 		//
 		// THE PLAYER'S WAY OUT, AND NO CONSUMER CAN TURN IT OFF - the same promise
-		// the Meridian backend keeps, kept a different way because Prisma
+		// the Magelight backend keeps, kept with a sink here because Prisma
 		// publishes no chord of its own.
 		//
 		// AN INPUT SINK OF LODESTONE'S, and it was measured before it was built.
@@ -218,12 +216,11 @@ namespace Lodestone::Core
 		// complete with HasAnyActiveFocus() true. The probe is parked in the
 		// private work area, not in this repository.
 		//
-		// IT ONLY RELEASES. IT NEVER TOGGLES. Meridian's chord is a toggle and is
-		// safe there only because it is armed on the browser holding focus. This
-		// sink sees every key in the game; a toggle would hand focus to a view
-		// that did not have it, which is the stranded state the chord exists to
-		// undo. For the player the effect is the same on both backends: the chord
-		// gives the game its controls back.
+		// IT ONLY RELEASES. IT NEVER TOGGLES. This sink sees every key in the
+		// game; a toggle would hand focus to a view that did not have it, which
+		// is the stranded state the chord exists to undo. For the player the
+		// effect is the same on both backends: the chord gives the game its
+		// controls back.
 		//
 		// WHAT IT RELEASES: the views of THIS bridge that hold focus, and nothing
 		// else. A Prisma panel of another mod - the measurement used one - is not
@@ -330,8 +327,7 @@ namespace Lodestone::Core
 						*held = true;
 
 						// Complete on whichever key goes down last, and again on
-						// every re-press while the other is still held - the shape
-						// Meridian's header states for its own chord. The same
+						// every re-press while the other is still held. The same
 						// key set twice is a one-key chord.
 						const bool complete = first == second ? _firstHeld : (_firstHeld && _secondHeld);
 						if (!complete) {
@@ -369,7 +365,7 @@ namespace Lodestone::Core
 		//
 		// At the first view rather than at a load seam, for two reasons: the
 		// input device manager is null early in the load (a fact of the engine),
-		// and a session whose backend is Meridian, or that never opens a panel,
+		// and a session whose backend is Magelight, or that never opens a panel,
 		// has no business watching the keyboard.
 		void InstallPanicSink()
 		{
@@ -501,7 +497,7 @@ namespace Lodestone::Core
 			}
 
 			// The view id is unused here: Prisma names nothing and hands back an
-			// opaque handle. It is in the signature for Meridian's sake.
+			// opaque handle. It is in the signature for Magelight's sake.
 			ViewHandle CreateView(const char*, const char* a_viewPath) override
 			{
 				if (!g_api) {
@@ -676,10 +672,9 @@ namespace Lodestone::Core
 			// the loss; ClearFocus or the chord in that window send a second
 			// Unfocus, which changes nothing a player can see. Both converge.
 			//
-			// THE FLAGS: pauseGame false and disableFocusMenu false. Not pausing
-			// is what the Meridian backend does through this same bridge - a panel
-			// is an overlay, and the coordinator's automatic release keys on menus
-			// that pause. The focus menu stays enabled because it is what gives
+			// THE FLAGS: pauseGame false and disableFocusMenu false. Not pausing,
+			// because a panel is an overlay, and the coordinator's automatic
+			// release keys on menus that pause. The focus menu stays enabled because it is what gives
 			// the player a cursor; the four-way matrix changed nothing about the
 			// stranded cursor, so there is no mitigation to choose instead.
 			bool SetFocus(ViewHandle a_view) override

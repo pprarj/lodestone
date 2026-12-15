@@ -9,14 +9,16 @@
 // 1.18.0, while Prisma UI was still the only backend, on the argument that a
 // contract naming its supplier cannot outlive it.
 //
-// THAT ARGUMENT WAS A PROMISE UNTIL 1.21.0 PAID IT. Meridian UI arrived as a
-// second backend and no consumer had to change a line - a .pex built against
-// 1.17.x, calling the Prisma* names, reached a backend that is not Prisma
-// without being recompiled. The split the promise depended on is BUILT:
-// WebUIBackend.h is the seam, PrismaUIBackend.cpp and MeridianUIBackend.cpp are
-// the two sides of it, and this file keeps only what is true of any backend.
+// THAT ARGUMENT WAS A PROMISE UNTIL 1.21.0 PAID IT. A second backend arrived
+// and no consumer had to change a line - a .pex built against 1.17.x, calling
+// the Prisma* names, reached a backend that is not Prisma without being
+// recompiled. The split the promise depended on is BUILT: WebUIBackend.h is the
+// seam, MagelightUIBackend.cpp and PrismaUIBackend.cpp are the two sides of it,
+// and this file keeps only what is true of any backend. Meridian UI support,
+// the second backend of 1.21.0, was removed in 1.64.0.
 //
 // ONE BACKEND IS CHOSEN PER SESSION, at kInputLoaded, and never revisited.
+// Magelight UI first, then Prisma UI, since 1.64.0 (Prisma first before it).
 //
 // WHY THIS EXISTS. Prisma UI ships a vtable and nothing else: no .psc, no .pex,
 // no .esp, and no native registered on its DLL - measured by listing the
@@ -62,9 +64,9 @@
 // this bridge holds focus at a time, and the second asker is refused rather
 // than queued. Focus is released automatically when a save loads, when a new
 // game starts, and when a menu that pauses the game opens; the player's own
-// escape is the panic chord, which no consumer can disable. On Meridian UI
-// the chord is the backend's; on Prisma UI it is Lodestone's, since 1.27.0 -
-// see PrismaUIBackend.cpp for why the two do not behave alike.
+// escape is the panic chord, which no consumer can disable. It is Lodestone's
+// on both backends: an input sink on Prisma UI since 1.27.0, a poll of the
+// keyboard on Magelight UI - see the two backend files for why they differ.
 //
 // "focus-stack" STILL ANSWERS False, AND THAT IS NOT A LEFTOVER. It asks
 // whether TWO views can hold focus INDEPENDENTLY, which no backend here can do
@@ -92,11 +94,11 @@ namespace Lodestone::Core::WebUIBridge
 	// Gives every backend its chance to find its framework. Call once, on
 	// kPostLoad.
 	//
-	// PROBING IS NOT CHOOSING, and separating them is what the second backend
-	// forced. Prisma UI is settled when its Probe() returns; Meridian UI's only
-	// arms a two-step SKSE handshake that finishes at kInputLoaded. Deciding here
-	// would always pick Prisma, whatever the order said - so the choice is made
-	// in HandleSKSEMessage below, not here.
+	// PROBING IS NOT CHOOSING. Prisma UI is settled when its Probe() returns;
+	// Magelight UI is asked here and again at kInputLoaded, in case the first
+	// answer was early. Deciding here could pick Prisma over a Magelight that
+	// answers later, against the order - so the choice is made in
+	// HandleSKSEMessage below, not here.
 	//
 	// kPostLoad is what the Prisma header itself recommends for the request, and
 	// it is also the latest point that is still early enough for a backend that
@@ -117,12 +119,10 @@ namespace Lodestone::Core::WebUIBridge
 	// Forwards one SKSE message to every backend, and picks the session's
 	// backend when the last of them has had its chance.
 	//
-	// CALL THIS FOR EVERY MESSAGE, not for a chosen few. One backend is
-	// acquired by a two-step SKSE handshake rather than by a direct request:
-	// Meridian UI asks for a version at kPostPostLoad and for its API at
-	// kInputLoaded, and it only ever becomes available if it sees both. Which
-	// seams a backend needs is the backend's business, so this hands over
-	// everything and lets each one filter.
+	// CALL THIS FOR EVERY MESSAGE, not for a chosen few. Magelight UI is asked
+	// for its API again at kInputLoaded and registers Lodestone as a mod there
+	// and at kDataLoaded. Which seams a backend needs is the backend's business,
+	// so this hands over everything and lets each one filter.
 	//
 	// The choice of backend is made at kInputLoaded and never revisited - see
 	// Resolve() in the .cpp for why one per session is deliberate. Before that

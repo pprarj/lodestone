@@ -1,8 +1,8 @@
 // WebUIPanicKeys.cpp
 // Lodestone - Shared SKSE framework
 //
-// See WebUIPanicKeys.h. Moved out of MeridianUIBackend.cpp in 1.27.0 without a
-// behavior change.
+// See WebUIPanicKeys.h. Moved out of the first backend that had it in 1.27.0
+// without a behavior change.
 
 #include "WebUIPanicKeys.h"
 

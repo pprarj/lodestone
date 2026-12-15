@@ -44,6 +44,7 @@
 
 // RE/Skyrim.h and SKSE/SKSE.h come from PCH.h (force-included by CMake).
 #include "Core/BookFramework.h"
+#include "Core/CameraFOV.h"
 #include "Core/CastTime.h"
 #include "Core/ChordClaim.h"
 #include "Core/CinematicCamera.h"
@@ -87,14 +88,13 @@ namespace
 		}
 
 		// EVERY message, and not a chosen few, because the bridge has more than
-		// one backend and they are acquired differently. Meridian UI answers a
-		// two-step SKSE handshake - a version request at kPostPostLoad, an API
-		// request at kInputLoaded - and only becomes available if it sees both.
-		// The bridge picks the session's backend at kInputLoaded, once.
+		// one backend and they are acquired differently. Magelight UI is asked
+		// for its API again at kInputLoaded and registers Lodestone as a mod
+		// there and at kDataLoaded. The bridge picks the session's backend at
+		// kInputLoaded, once.
 		//
-		// This is the only module in this plugin that needs those two seams, and
-		// filtering them here instead of inside the bridge would put knowledge
-		// of one vendor's handshake in the wrong file.
+		// Filtering those seams here instead of inside the bridge would put
+		// knowledge of one vendor's load sequence in the wrong file.
 		Lodestone::Core::WebUIBridge::HandleSKSEMessage(a_msg);
 
 		// MenuPrompt wants two of these seams and filters them itself, for the
@@ -135,6 +135,10 @@ namespace
 		// AnimationEventTimes ends every request at a load or a new game; the
 		// script asks again from OnPlayerLoadGame. Same shape as MenuPrompt.
 		Lodestone::Core::AnimationEventTimes::HandleSKSEMessage(a_msg);
+
+		// CameraFOV logs the first call of each native once per load. Same
+		// shape as MenuPrompt.
+		Lodestone::Core::CameraFOV::HandleSKSEMessage(a_msg);
 
 		if (a_msg->type == SKSE::MessagingInterface::kDataLoaded) {
 			Lodestone::Core::CastTime::Install();

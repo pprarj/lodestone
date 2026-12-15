@@ -15,7 +15,7 @@ cmake_minimum_required(VERSION 3.21)
 # DLL version - INDEPENDENT of the mod version on Nexus.
 project(
     Lodestone
-    VERSION 1.62.0
+    VERSION 1.64.0
     LANGUAGES CXX
 )
 
@@ -115,7 +115,6 @@ add_commonlibsse_plugin(
         src/Core/WebUIPanicKeys.cpp
         src/Core/PrismaUIBackend.cpp
         src/Core/MagelightUIBackend.cpp
-        src/Core/MeridianUIBackend.cpp
         src/Core/EquipVeto.cpp
         src/Core/MenuPrompt.cpp
         src/Core/ChordClaim.cpp
@@ -126,6 +125,7 @@ add_commonlibsse_plugin(
         src/Core/CinematicCamera.cpp
         src/Core/Portrait.cpp
         src/Core/AnimationEventTimes.cpp
+        src/Core/CameraFOV.cpp
 )
 
 # Drop the generated SKSE declaration. It cannot express the Address Library
@@ -142,11 +142,11 @@ set_target_properties(${PROJECT_NAME} PROPERTIES SOURCES "${lodestone_sources}")
 
 target_compile_features(${PROJECT_NAME} PRIVATE cxx_std_23)
 
-# /utf-8 - required by the vendored Meridian UI API headers, which carry UTF-8
-# bytes (em dashes and a multiplication sign) inside their doc comments. Without
-# it MSVC reads the source as the system codepage, and on a non-UTF-8 locale
-# those bytes decode to mojibake or raise C4819. Meridian's own author guide
-# names this flag as a requirement for consuming its headers.
+# /utf-8 - required by the vendored Magelight UI API header, which carries UTF-8
+# bytes (em dashes, box-drawing rules, arrows) inside its comments. Without it
+# MSVC reads the source as the system codepage, and on a non-UTF-8 locale those
+# bytes decode to mojibake or raise C4819. It came in for the Meridian UI headers,
+# removed in 1.64.0, and stays for this one.
 #
 # This does NOT relax the project's own ASCII rule: our sources stay ASCII, and
 # check_ascii.py skips extern/ anyway. The flag exists for the third-party bytes
@@ -166,13 +166,10 @@ target_link_libraries(${PROJECT_NAME} PRIVATE safetyhook::safetyhook)
 #                            GPL-3.0-only repository cannot carry. Copy the
 #                            header in by hand before building - the README in
 #                            that folder says from where.
-#   extern/meridianui-api/   TRACKED. Meridian UI's API headers are plain MIT,
-#                            which adds no restriction, so they are vendored
-#                            with their LICENSE-MIT alongside.
-#   extern/magelightui-api/  TRACKED, for the same reason: the one API header of
-#                            Magelight UI is MIT, vendored unmodified with its
-#                            LICENSE-MIT and a README that records the tag, the
-#                            commit and the sha256.
+#   extern/magelightui-api/  TRACKED. The one API header of Magelight UI is MIT,
+#                            which adds no restriction, so it is vendored
+#                            unmodified with its LICENSE-MIT and a README that
+#                            records the tag, the commit and the sha256.
 #   extern/skse-menu-framework/  NOT tracked, and NOT for Prisma UI's reason.
 #                            The SKSE Menu Framework client header is LGPL-2.1
 #                            (QTR-Modding/SKSE-Menu-Framework-3-API), which this
@@ -194,7 +191,6 @@ target_link_libraries(${PROJECT_NAME} PRIVATE safetyhook::safetyhook)
 target_include_directories(${PROJECT_NAME} PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}/generated"
     "${CMAKE_CURRENT_SOURCE_DIR}/extern/prismaui-api"
-    "${CMAKE_CURRENT_SOURCE_DIR}/extern/meridianui-api"
     "${CMAKE_CURRENT_SOURCE_DIR}/extern/magelightui-api"
     "${CMAKE_CURRENT_SOURCE_DIR}/extern/skse-menu-framework"
 )

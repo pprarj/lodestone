@@ -7,14 +7,15 @@
 // vendor's header.
 //
 // See WebUIBridge.h for why this module exists and why it is Core. See
-// WebUIBackend.h for the seam, and PrismaUIBackend.cpp, MagelightUIBackend.cpp and
-// MeridianUIBackend.cpp for the three sides of it.
+// WebUIBackend.h for the seam, MagelightUIBackend.cpp and PrismaUIBackend.cpp for
+// the two sides of it, and WebUIBackendChoice.h for how one of them is picked.
 
 #include "WebUIBridge.h"
 
 #include "AnimationEventTimes.h"
 #include "Config.h"
 #include "WebUIBackend.h"
+#include "WebUIBackendChoice.h"
 #include "WebUIText.h"
 
 #include <algorithm>
@@ -42,19 +43,16 @@ namespace Lodestone::Core::WebUIBridge
 
 		// The backends this build has, in the order the choice walks them.
 		//
-		// PRISMA, MAGELIGHT, MERIDIAN. Decided on 2026-10-28, after
-		// Meridian UI was withdrawn from the Nexus by its own author, who points
-		// players at Magelight UI. Prisma first because it has the installed base;
-		// Magelight second because it is the maintained successor; Meridian last
-		// and still here, because a player may still have it installed and taking
-		// it out is a separate decision. The order is an opinion and may be
-		// inverted; what it may not be is undefined, because then the answer would
-		// depend on load order. It used to be Meridian first, for being
-		// maintained and needing no Media Keys Fix - the first stopped being true.
-		constexpr std::array<IWebUIBackend* (*)(), 3> kBackendOrder = {
-			&WebUIBackends::PrismaUI,
+		// MAGELIGHT, THEN PRISMA, since 1.64.0 (D-W4-1). Magelight first because
+		// it is the maintained successor and the backend a new panel is written
+		// for; Prisma second because it still has the installed base. From
+		// 1.36.0 to 1.63.x the order was Prisma first. The order is an opinion
+		// and may be inverted; what it may not be is undefined, because then the
+		// answer would depend on load order. Meridian UI support was removed in
+		// 1.64.0 (D-W4-2); WebUIBackendChoice.h says what its name now does.
+		constexpr std::array<IWebUIBackend* (*)(), 2> kBackendOrder = {
 			&WebUIBackends::MagelightUI,
-			&WebUIBackends::MeridianUI,
+			&WebUIBackends::PrismaUI,
 		};
 
 		// The chosen backend, or null. Resolved once - see Resolve().
@@ -69,14 +67,15 @@ namespace Lodestone::Core::WebUIBridge
 		// ONE BACKEND PER SESSION, AND THE CHOICE NEVER CHANGES AFTER IT IS
 		// MADE. Two live backends would be the sum of two focus models, which is
 		// the one thing this design refuses. Re-asking the order on every call
-		// would do exactly that in slow motion: Prisma answers at kPostLoad and
-		// Meridian only at kInputLoaded, so "first available" would hand out
-		// Prisma early and Meridian later, in the same session, for the same
-		// consumer.
+		// would do exactly that in slow motion: Prisma answers at kPostLoad,
+		// while Magelight is asked again at kInputLoaded in case its first answer
+		// was late, so "first available" could hand out Prisma early and
+		// Magelight later, in the same session, for the same consumer.
 		//
-		// Availability is still re-read, because a backend can go away - a
-		// shutdown callback drops Meridian's pointer - and a native must answer
-		// its sentinel then rather than call into a dead browser.
+		// Availability is still re-read on every call. Neither backend here
+		// drops its API pointer after load today, but the check is one load,
+		// and if one ever does, a native answers its sentinel instead of calling
+		// into a dead framework.
 		IWebUIBackend* Active()
 		{
 			return (g_active && g_active->IsAvailable()) ? g_active : nullptr;
@@ -117,31 +116,45 @@ namespace Lodestone::Core::WebUIBridge
 
 			const std::string requested = ReadRequestedBackend();
 
+			// The decision itself is WebUIBackendChoice::Choose, which has no
+			// engine in it and is tested on the host. This function only feeds
+			// it and writes the line.
+			std::array<WebUIBackendChoice::Candidate, kBackendOrder.size()> candidates{};
+			for (std::size_t i = 0; i < kBackendOrder.size(); ++i) {
+				auto* backend = kBackendOrder[i]();
+				candidates[i] = { backend->Name(), backend->IsAvailable() };
+			}
+
+			const auto choice = WebUIBackendChoice::Choose(requested, candidates.data(), candidates.size());
+
 			// An explicit name is honoured or nothing is. Falling through to
 			// the other backend would make "force this one" mean "prefer this
 			// one", which is a different setting and not the one that was
 			// written down.
-			if (!requested.empty() && !Config::EqualsNoCase(requested, "auto")) {
-				for (const auto& accessor : kBackendOrder) {
-					auto* backend = accessor();
-					if (Config::EqualsNoCase(requested, backend->Name())) {
-						if (backend->IsAvailable()) {
-							g_active = backend;
-							spdlog::info("WebUIBridge: {} found - bridge active. Chosen by "
-										 "WebUIBackend in Lodestone.ini.",
-								backend->DisplayName());
-						} else {
-							spdlog::warn("WebUIBridge: Lodestone.ini asks for '{}', which is not "
-										 "installed - bridge inactive. Set WebUIBackend to auto, or "
-										 "remove the line, to use whichever backend is present.",
-								requested);
-						}
-						return;
-					}
-				}
+			if (choice.mode == WebUIBackendChoice::Mode::Forced) {
+				g_active = kBackendOrder[choice.chosen]();
+				spdlog::info("WebUIBridge: {} found - bridge active. Chosen by "
+							 "WebUIBackend in Lodestone.ini.",
+					g_active->DisplayName());
+				return;
+			}
+			if (choice.mode == WebUIBackendChoice::Mode::ForcedAbsent) {
+				spdlog::warn("WebUIBridge: Lodestone.ini asks for '{}', which is not "
+							 "installed - bridge inactive. Set WebUIBackend to auto, or "
+							 "remove the line, to use whichever backend is present.",
+					requested);
+				return;
+			}
 
-				// A typo must not silently turn the panel off for someone, so
-				// this falls through to auto rather than refusing.
+			// A typo, or a backend that was removed, must not silently turn
+			// the panel off for someone, so both fall through to auto rather
+			// than refusing.
+			if (choice.note == WebUIBackendChoice::Note::RemovedName) {
+				spdlog::warn("WebUIBridge: Lodestone.ini asks for backend '{}', whose support was "
+							 "removed in 1.64.0 - choosing automatically instead. Set WebUIBackend "
+							 "to auto, MagelightUI or PrismaUI.",
+					requested);
+			} else if (choice.note == WebUIBackendChoice::Note::UnknownName) {
 				spdlog::warn("WebUIBridge: Lodestone.ini asks for backend '{}', which this version "
 							 "does not know - choosing automatically instead.",
 					requested);
@@ -149,21 +162,18 @@ namespace Lodestone::Core::WebUIBridge
 
 			std::string alsoPresent;
 
-			for (const auto& accessor : kBackendOrder) {
-				auto* backend = accessor();
-				if (!backend->IsAvailable()) {
+			if (choice.chosen != WebUIBackendChoice::Result::kNone) {
+				g_active = kBackendOrder[choice.chosen]();
+			}
+
+			for (std::size_t i = 0; i < kBackendOrder.size(); ++i) {
+				if ((choice.alsoPresent & (std::uint32_t{ 1 } << i)) == 0) {
 					continue;
 				}
-
-				if (!g_active) {
-					g_active = backend;
-					continue;
-				}
-
 				if (!alsoPresent.empty()) {
 					alsoPresent += ", ";
 				}
-				alsoPresent += backend->DisplayName();
+				alsoPresent += kBackendOrder[i]()->DisplayName();
 			}
 
 			if (!g_active) {
@@ -255,9 +265,8 @@ namespace Lodestone::Core::WebUIBridge
 			//
 			// IT STARTS HIDDEN, AND IT DEFAULTED TO VISIBLE UNTIL 1.23.1. That
 			// default was a straight lie for the window between CreateView and
-			// the consumer's first Show: the backend hides a view at creation -
-			// MeridianUIBackend calls SetBrowserVisible(false) and says so in the
-			// log - while this field claimed it was on screen. So
+			// the consumer's first Show: the backend hides a view at creation
+			// while this field claimed it was on screen. So
 			// WebUIIsViewVisible answered True and WebUIGetViewState answered 2,
 			// "ready and visible", for a panel nobody had shown yet.
 			//
@@ -270,15 +279,17 @@ namespace Lodestone::Core::WebUIBridge
 			// every transition after it was right, which is why Show and Hide
 			// always behaved and only the first window lied.
 			//
-			// MEASURED ON ONE BACKEND, CONTRACTUAL ON THE OTHER, and the
+			// ASKED FOR ON ONE BACKEND, CONTRACTUAL ON THE OTHER, and the
 			// difference is worth knowing before someone "corrects" this back.
-			// Meridian is measured: it hides at creation and logs that it did.
-			// PrismaUIBackend::CreateView hides nothing, and whether Prisma
-			// shows a view the moment it exists was never measured here. True is
-			// what Lodestone.psc promises for both - "a view becomes visible when
-			// WebUIShow is called, not when it is built" - so if Prisma turns out
-			// to create a visible view, the defect is that divergence, not this
-			// field, and it gets fixed in the backend that has it.
+			// MagelightUIBackend::CreateView asks the host for a hidden view
+			// (startVisible false). The backend this was first measured on went
+			// in 1.64.0. PrismaUIBackend::CreateView hides nothing, and whether
+			// Prisma shows a view the moment it exists was never measured here.
+			// True is what Lodestone.psc promises for both - "a view becomes
+			// visible when WebUIShow is called, not when it is built" - so if a
+			// backend turns out to create a visible view, the defect is that
+			// divergence, not this field, and it gets fixed in the backend that
+			// has it.
 			bool hidden = true;
 
 			// Whether text sent to this view has needed the cp1252 to UTF-8
@@ -2251,10 +2262,11 @@ namespace Lodestone::Core::WebUIBridge
 	{
 		// Every backend gets its chance, and none is chosen here.
 		//
-		// PROBING IS NOT CHOOSING, and separating them is what the second
-		// backend forced. Prisma is settled when its Probe() returns; Meridian's
-		// only arms a handshake that finishes two SKSE messages later. Deciding
-		// at this seam would always pick Prisma, whatever the order said.
+		// PROBING IS NOT CHOOSING. Prisma is settled when its Probe() returns;
+		// Magelight's Probe() asks too, and is asked again at kInputLoaded in
+		// case the first answer was early. Deciding at this seam could pick
+		// Prisma over a Magelight that answers one message later, against the
+		// order.
 		for (const auto& accessor : kBackendOrder) {
 			accessor()->Probe();
 		}
@@ -2271,9 +2283,9 @@ namespace Lodestone::Core::WebUIBridge
 		}
 
 		// kInputLoaded is where the choice is made, and it is the earliest seam
-		// where it can be honest: it is the message that completes Meridian's
-		// handshake, so it is the first moment at which every backend has
-		// finished answering.
+		// where it can be honest: it is the message at which Magelight is asked
+		// for the last time, so it is the first moment at which every backend
+		// has finished answering. The backends run first, above.
 		//
 		// Papyrus cannot have asked anything yet - kDataLoaded is still to come
 		// - so no consumer can observe that the answer was null before this
